@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>3D service health cascade monitor</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: {
+      extend: {
+        colors: {
+          surface: { DEFAULT: '#070809', card: '#12141a', border: '#22252e' },
+          accent: { blue: '#4FA3FF', red: '#FF5A5F', green: '#2BD89B', amber: '#FFB547', gray: '#6B7280' }
+        },
+        fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] }
+      }
+    }
+  }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; font-family: 'Inter', sans-serif; background: #070809; overflow: hidden; }
+  #scene-container { position: absolute; inset: 0; z-index: 0; }
+  #scene-container canvas { display: block; }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+
+  .glass {
+    background: rgba(18, 20, 26, 0.72);
+    backdrop-filter: blur(16px) saturate(140%);
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .spinner {
+    width: 11px; height: 11px;
+    border: 1.5px solid #4FA3FF;
+    border-top-color: transparent;
+    border-radius: 50%;
+    display: inline-block;
+    animation: spin 0.7s linear infinite;
+    vertical-align: -1px;
+    margin-right: 5px;
+  }
+
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  .fade-up { animation: fadeUp .3s ease both; }
+
+  .scrollbar-thin::-webkit-scrollbar { width: 6px; }
+  .scrollbar-thin::-webkit-scrollbar-thumb { background: #2a2d36; border-radius: 4px; }
+  .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+
+  #label-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+  .node-label {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    pointer-events: auto;
+    cursor: pointer;
+    user-select: none;
+  }
+  .node-chip {
+    min-width: 132px;
+    text-align: center;
+    border-radius: 12px;
+    padding: 8px 12px;
+    transition: border-color .25s ease, box-shadow .25s ease, background-color .25s ease;
+    border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(18,20,26,0.82);
+    backdrop-filter: blur(6px);
+  }
+  .node-chip.is-idle { border-color: rgba(255,255,255,0.08); }
+  .node-chip.is-checking { border-color: #4FA3FF; box-shadow: 0 0 0 3px rgba(79,163,255,0.12), 0 0 18px rgba(79,163,255,0.25); }
+  .node-chip.is-down { border-color: #FF5A5F; box-shadow: 0 0 0 3px rgba(255,90,95,0.12), 0 0 18px rgba(255,90,95,0.3); }
+  .node-chip.is-healthy { border-color: #2BD89B; box-shadow: 0 0 14px rgba(43,216,155,0.18); }
+
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+
+  #empty-state { display: none; }
+  body.no-nodes #empty-state { display: flex; }
+</style>
+</head>
+<body class="text-gray-200">
+
+<div id="scene-container"></div>
+<div id="label-layer"></div>
+
+<!-- Top bar -->
+<div class="absolute top-0 left-0 right-0 z-20 px-5 py-4 flex items-center justify-between">
+  <div class="glass rounded-2xl px-5 py-3 flex items-center gap-4">
+    <div class="flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-accent-green animate-pulse"></span>
+      <h1 class="text-sm font-semibold text-white tracking-tight">Cascade Monitor 3D</h1>
+    </div>
+    <span class="text-xs text-gray-500 mono hidden md:inline">dependency-aware health checks</span>
+  </div>
+
+  <div class="flex items-center gap-3">
+    <span id="overall-badge" class="glass text-xs font-medium px-4 py-2.5 rounded-2xl text-gray-300">idle</span>
+    <button id="run-btn" class="glass text-sm font-medium px-4 py-2.5 rounded-2xl text-accent-blue hover:bg-white/5 active:scale-[0.97] transition">
+      Run check
+    </button>
+    <button id="add-node-btn" class="glass text-sm font-medium px-4 py-2.5 rounded-2xl text-gray-300 hover:bg-white/5 active:scale-[0.97] transition">
+      + Add node
+    </button>
+  </div>
+</div>
+
+<!-- Legend -->
+<div class="absolute bottom-5 left-5 z-20 glass rounded-2xl px-4 py-3 flex flex-wrap gap-4 text-xs text-gray-400">
+  <span class="flex items-center gap-2"><span class="status-dot bg-accent-gray"></span>idle</span>
+  <span class="flex items-center gap-2"><span class="status-dot bg-accent-blue"></span>checking</span>
+  <span class="flex items-center gap-2"><span class="status-dot bg-accent-red"></span>down — triggers next</span>
+  <span class="flex items-center gap-2"><span class="status-dot bg-accent-green"></span>healthy — chain stops</span>
+</div>
+
+<!-- Right panel: summary + node manager -->
+<div class="absolute top-24 right-5 bottom-5 z-20 w-[320px] flex flex-col gap-4">
+
+  <div class="glass rounded-2xl p-4">
+    <p class="text-xs font-medium text-gray-500 mb-2 uppercase tracking-wide">Cascade summary</p>
+    <p id="summary" class="text-sm text-gray-200 leading-relaxed">Click "Run check" to start the automated cascade.</p>
+  </div>
+
+  <div class="glass rounded-2xl p-4 flex-1 flex flex-col min-h-0">
+    <div class="flex items-center justify-between mb-3">
+      <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Node detail</p>
+    </div>
+    <div id="detail" class="text-sm text-gray-300 leading-relaxed">
+      Click any node to see what it checks.
+    </div>
+  </div>
+
+  <div class="glass rounded-2xl p-4 max-h-[42%] flex flex-col min-h-0">
+    <p class="text-xs font-medium text-gray-500 mb-3 uppercase tracking-wide">Pipeline nodes</p>
+    <div id="node-list" class="space-y-2 overflow-y-auto scrollbar-thin pr-1 flex-1"></div>
+  </div>
+
+</div>
+
+<!-- Add/edit node modal -->
+<div id="node-modal" class="hidden absolute inset-0 z-30 flex items-center justify-center bg-black/50">
+  <div class="glass rounded-2xl p-6 w-[380px] fade-up">
+    <h2 id="modal-title" class="text-sm font-semibold text-white mb-4">Add node</h2>
+
+    <label class="text-xs text-gray-500 block mb-1">Title</label>
+    <input id="modal-name" type="text" placeholder="e.g. Service 5"
+      class="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm mb-3 outline-none focus:border-accent-blue/60" />
+
+    <label class="text-xs text-gray-500 block mb-1">Subtitle</label>
+    <input id="modal-sub" type="text" placeholder="e.g. Message queue"
+      class="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm mb-3 outline-none focus:border-accent-blue/60" />
+
+    <label class="text-xs text-gray-500 block mb-1">Parent node (what triggers this check)</label>
+    <select id="modal-parent" class="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm mb-3 outline-none focus:border-accent-blue/60"></select>
+
+    <label class="text-xs text-gray-500 block mb-1">Detail description</label>
+    <textarea id="modal-detail" rows="3" placeholder="What does this check verify?"
+      class="w-full bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm mb-4 outline-none focus:border-accent-blue/60 resize-none"></textarea>
+
+    <div class="flex gap-2 justify-end">
+      <button id="modal-cancel" class="text-sm px-4 py-2 rounded-lg text-gray-400 hover:bg-white/5">Cancel</button>
+      <button id="modal-save" class="text-sm px-4 py-2 rounded-lg bg-accent-blue/15 text-accent-blue hover:bg-accent-blue/25">Add</button>
+    </div>
+  </div>
+</div>
+
+<div id="empty-state" class="absolute inset-0 z-10 items-center justify-center text-gray-600 text-sm">
+  No nodes in the pipeline. Click "+ Add node" to start building.
+</div>
+
+<script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
+<script src="graph-config.js"></script>
+<script src="scene.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
